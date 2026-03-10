@@ -1,37 +1,34 @@
 {
   "name": "shaman",
+  "version": "0.0.1",
   "private": true,
-  "license": "UNLICENSED",
   "type": "module",
+  "description": "Shaman - Multi-tenant container job control-plane",
   "scripts": {
-    "build": "./build.sh",
-    "clean": "./clean.sh",
-    "migrate:all": "./scripts/db-all.sh migrate:latest",
-    "migrate:all:rollback": "./scripts/db-all.sh migrate:rollback",
-    "migrate:all:status": "./scripts/db-all.sh migrate:status",
-    "seed:all": "./scripts/db-all.sh seed:run",
-    "migrate:shaman:make": "knex migrate:make -x mjs --knexfile database/shaman/knexfile.js",
-    "migrate:shaman:latest": "knex migrate:latest --knexfile database/shaman/knexfile.js",
-    "migrate:shaman:rollback": "knex migrate:rollback --knexfile database/shaman/knexfile.js",
-    "migrate:shaman:status": "knex migrate:status --knexfile database/shaman/knexfile.js",
-    "seed:shaman:make": "knex seed:make -x mjs --knexfile database/shaman/knexfile.js",
-    "seed:shaman:run": "knex seed:run --knexfile database/shaman/knexfile.js",
-    "test": "cd node/packages/shaman-integration-tests && npm test",
-    "test:grep": "cd node/packages/shaman-integration-tests && npm run test:grep",
-    "test:integration:grep": "cd node/packages/shaman-integration-tests && npm run test:grep",
-    "start": "concurrently --kill-others-on-fail \"npm run start:server\"",
-    "start:server": "echo 'Starting server...'"
+    "postinstall": "./scripts/setup-hooks.sh",
+    "dev": "./dev.sh",
+    "test": "./scripts/test.sh"
   },
-  "dependencies": {
-    "knex": "^3.1.0",
-    "pg": "^8.12.0",
-    "pg-promise": "^11.5.4"
-  },
+  "workspaces": [
+    "node/packages/service/*",
+    "node/packages/ui/*",
+    "node/packages/lib/*"
+  ],
   "devDependencies": {
-    "@types/node": "^20.10.6",
-    "@types/pg": "^8.11.6",
-    "concurrently": "^8.2.2",
-    "prettier": "^3.6.2",
-    "typescript": "^5.9.2"
+    "@eslint/js": "^9.17.0",
+    "@types/node": "^22.10.2",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.17.0",
+    "globals": "^15.15.0",
+    "knex": "^3.1.0",
+    "prettier": "^3.4.2",
+    "sqlite3": "^5.1.7",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.51.0",
+    "uuid": "^11.0.5"
+  },
+  "engines": {
+    "node": ">=24.0.0"
   }
 }

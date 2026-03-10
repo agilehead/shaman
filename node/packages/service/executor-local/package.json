@@ -1,0 +1,26 @@
+{
+  "name": "service-executor-local",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Shaman Executor (Local) - reference execution backend",
+  "main": "dist/bin/server.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/bin/server.ts",
+    "start": "node dist/bin/server.js",
+    "lint": "eslint src --ext .ts",
+    "lint:fix": "eslint src --ext .ts --fix"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^5.0.1",
+    "logger": "*"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.2"
+  }
+}

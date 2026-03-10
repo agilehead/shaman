@@ -1,0 +1,17 @@
+{
+  "name": "shaman-test-utils",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Test utilities for Shaman",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.9.2"
+  }
+}
