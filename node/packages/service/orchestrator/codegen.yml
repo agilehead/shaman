@@ -1,0 +1,24 @@
+overwrite: true
+schema: "./src/schema.graphql"
+generates:
+  ./src/generated/graphql.ts:
+    plugins:
+      - "typescript"
+      - "typescript-resolvers"
+    config:
+      useIndexSignature: true
+      useTypeImports: true
+      typesPrefix: "GQL"
+      contextType: "../context/index.js#Context"
+      mappers:
+        Agent: "../types.js#Agent"
+        AgentVersion: "../types.js#AgentVersion"
+        Run: "../types.js#Run"
+      scalars:
+        JSON: "unknown"
+      enumsAsTypes: true
+      avoidOptionals:
+        field: true
+        inputValue: false
+        object: false
+        defaultValue: false

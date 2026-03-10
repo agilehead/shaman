@@ -1,0 +1,86 @@
+scalar JSON
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELED
+}
+
+enum RunSource {
+  A2A
+  EMAIL
+  API
+}
+
+type Agent {
+  id: ID!
+  tenantId: ID!
+  name: String!
+  description: String
+  email: String!
+  createdAt: Float!
+  updatedAt: Float!
+}
+
+type AgentVersion {
+  id: ID!
+  tenantId: ID!
+  agentId: ID!
+  version: String!
+  dockerfile: String!
+  jobSpec: JSON!
+  createdAt: Float!
+}
+
+type Run {
+  id: ID!
+  tenantId: ID!
+  agentId: ID!
+  agentVersionId: ID!
+  status: RunStatus!
+  source: RunSource!
+  sourceRef: String
+  input: JSON
+  createdByUserId: String
+  createdAt: Float!
+  startedAt: Float
+  finishedAt: Float
+  exitCode: Int
+  errorMessage: String
+}
+
+type Query {
+  health: String!
+  agents: [Agent!]!
+  agent(id: ID!): Agent
+  runs(agentId: ID): [Run!]!
+}
+
+input CreateAgentInput {
+  id: ID!
+  name: String!
+  description: String
+  email: String!
+}
+
+input CreateAgentVersionInput {
+  agentId: ID!
+  version: String!
+  dockerfile: String!
+  jobSpec: JSON!
+}
+
+input CreateRunInput {
+  agentId: ID!
+  agentVersionId: ID!
+  source: RunSource!
+  input: JSON
+}
+
+type Mutation {
+  createAgent(input: CreateAgentInput!): Agent!
+  createAgentVersion(input: CreateAgentVersionInput!): AgentVersion!
+  createRun(input: CreateRunInput!): Run!
+}

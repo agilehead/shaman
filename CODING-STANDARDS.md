@@ -1,251 +1,251 @@
 # Coding Standards
 
-This document outlines the coding standards and patterns used throughout the codebase. All contributors should follow these guidelines to maintain consistency and quality.
+This document outlines the coding standards and patterns used throughout the Shaman codebase. All contributors must follow these guidelines to maintain consistency and quality.
 
 ## Core Principles
 
 ### 1. Functional Programming First
 
-**PREFER FUNCTIONS OVER CLASSES** - Export functions from modules when possible. Classes should only be used when they provide clear benefits.
+**NO CLASSES** - Use functions and modules exclusively. The only acceptable use of classes is for Web Components when using WebJSX.
 
 ```typescript
 // ✅ Good - Pure function with explicit dependencies
-export async function createCustomer(
+export async function createItem(
   db: Database,
-  input: CreateCustomerInput,
-): Promise<Result<Customer, Error>> {
+  data: CreateItemData,
+  userId: string,
+): Promise<Result<Item>> {
   // Implementation
 }
 
-// ✅ Acceptable - Class when it provides clear value
-// Example: Stateful connection management
-export class WebSocketConnection {
-  private socket: WebSocket;
-  private reconnectAttempts = 0;
-
-  constructor(private config: WebSocketConfig) {
-    this.socket = new WebSocket(config.url);
+// ✅ Acceptable - Web Component class
+export class ItemCard extends HTMLElement {
+  connectedCallback() {
+    this.render();
   }
 
-  async send(message: Message): Promise<void> {
-    if (this.socket.readyState !== WebSocket.OPEN) {
-      await this.reconnect();
-    }
-    this.socket.send(JSON.stringify(message));
-  }
-
-  private async reconnect(): Promise<void> {
-    // Reconnection logic with exponential backoff
+  render() {
+    applyDiff(this, <div>...</div>);
   }
 }
+customElements.define("item-card", ItemCard);
 
-// ❌ Bad - Class used unnecessarily for stateless operations
-export class CustomerService {
+// ❌ Bad - Service class for stateless operations
+export class ItemService {
   constructor(private db: Database) {}
 
-  async createCustomer(input: CreateCustomerInput): Promise<Customer> {
-    // This doesn't need to be a class
+  async createItem(data: CreateItemData): Promise<Item> {
+    // This should be a function, not a class method
   }
 }
 ```
 
-**When classes are appropriate:**
-
-- Managing stateful connections (WebSocket, database pools)
-- Third-party library requirements
-- Complex state machines with internal state
-- When inheritance genuinely simplifies the code
-- Framework requirements (some frameworks require class components)
-
 ### 2. Explicit Error Handling with Result Types
 
-Use `Result<T, E>` for all operations that can fail. Never throw exceptions for expected errors.
+Use `Result<T>` for all operations that can fail. Never throw exceptions for expected errors.
 
 ```typescript
+// Result type definition (in types.ts)
+export type Result<T, E = Error> = { success: true; data: T } | { success: false; error: E };
+
 // ✅ Good - Using Result type
-export async function findOrder(
-  db: Database,
-  orderId: string
-): Promise<Result<Order, Error>> {
+export async function findUser(db: Database, userId: string): Promise<Result<User>> {
   try {
-    const order = await db.oneOrNone<OrderDbRow>(...);
-    if (!order) {
-      return failure(new Error('Order not found'));
+    const users = await executeSelect(
+      db,
+      schema,
+      (q, p) =>
+        q
+          .from("user")
+          .where((u) => u.id === p.userId)
+          .select((u) => ({ ...u }))
+          .take(1),
+      { userId }
+    );
+
+    if (users.length === 0) {
+      return {
+        success: false,
+        error: new Error("User not found"),
+      };
     }
-    return success(mapOrderFromDb(order));
+
+    return { success: true, data: users[0] };
   } catch (error) {
-    return failure(error as Error);
+    return {
+      success: false,
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
   }
 }
 
 // ❌ Bad - Throwing exceptions
-export async function findOrder(db: Database, orderId: string): Promise<Order> {
-  const order = await db.one<OrderDbRow>(...); // Throws if not found
-  return mapOrderFromDb(order);
+export async function findUser(db: Database, userId: string): Promise<User> {
+  const users = await executeSelect(/* ... */);
+  if (users.length === 0) throw new Error("User not found");
+  return users[0];
 }
 ```
 
-### 3. Database Patterns
+### 3. Database Patterns with Tinqer
+
+#### All SQL MUST use Tinqer
+
+**CRITICAL**: Never write raw SQL. Always use Tinqer for type-safe queries.
+
+```typescript
+// ✅ Good - Tinqer query
+import { createSchema, executeSelect, executeInsert } from "@tinqerjs/tinqer";
+import { executeSqlite } from "@tinqerjs/tinqer-sqlite";
+
+const schema = createSchema<DatabaseSchema>();
+
+export async function createUser(db: Database, data: CreateUserData): Promise<Result<User>> {
+  const result = await executeInsert(
+    db,
+    schema,
+    (q, p) =>
+      q
+        .insertInto("user")
+        .values({
+          id: p.id,
+          email: p.email,
+          name: p.name,
+          created_at: p.createdAt,
+        })
+        .returning((u) => ({ ...u })),
+    {
+      id: generateUUID(),
+      email: data.email,
+      name: data.name,
+      createdAt: new Date().toISOString(),
+    }
+  );
+
+  return { success: true, data: result };
+}
+
+// ❌ Bad - Raw SQL
+export async function createUser(db: Database, data: CreateUserData): Promise<User> {
+  return db.run(`INSERT INTO user (id, email, name) VALUES (?, ?, ?)`, [
+    data.id,
+    data.email,
+    data.name,
+  ]);
+}
+```
+
+#### Raw SQL Exception: FTS and Special Cases
+
+In rare cases where Tinqer cannot support a feature (e.g., FTS5), raw SQL is permitted with these rules:
+
+1. **Must use named parameters** - Never use `?` positional placeholders
+2. **Keep in dedicated repository** - Isolate raw SQL in its own module
+3. **Document the exception** - Explain why Tinqer cannot be used
+
+```typescript
+// ✅ Good - Named parameters with raw SQL
+db.prepare(
+  `INSERT INTO item_fts(item_id, title, description) VALUES (:itemId, :title, :description)`
+).run({ itemId, title, description });
+
+db.prepare(`DELETE FROM item_fts WHERE item_id = :itemId`).run({ itemId });
+
+db.prepare(`SELECT item_id FROM item_fts WHERE item_fts MATCH :query LIMIT :limit`).all({
+  query: sanitized,
+  limit,
+});
+
+// ❌ Bad - Positional placeholders
+db.prepare(`INSERT INTO item_fts(item_id, title, description) VALUES (?, ?, ?)`).run(
+  itemId,
+  title,
+  description
+);
+```
 
 #### DbRow Types
 
-All database interactions use `*DbRow` types that exactly mirror the database schema with snake_case:
+All database types must exactly mirror the database schema with snake_case:
 
 ```typescript
-// Database type (snake_case) - Example: Customer entity
-type CustomerDbRow = {
-  id: string;
-  org_id: string;
-  email: string;
-  created_at: Date;
-  updated_at: Date | null;
-  preferences: unknown; // JSONB fields typed as unknown
-};
-
-// Domain/API type (camelCase) - What your application uses
-type Customer = {
-  id: string;
-  orgId: string;
-  email: string;
-  createdAt: Date;
-  updatedAt: Date | null;
-  preferences: CustomerPreferences | undefined;
-};
-```
-
-#### Mapper Functions
-
-Always use mapper functions to convert between different representations. The target representation depends on your needs (REST API, GraphQL, domain models, etc.):
-
-```typescript
-// Example: Mapping from database to domain/REST representation
-export function mapCustomerFromDb(row: CustomerDbRow): Customer {
-  return {
-    id: row.id,
-    orgId: row.org_id,
-    email: row.email,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    preferences: row.preferences as CustomerPreferences | undefined,
-  };
-}
-
-// Example: Mapping from domain to database representation
-export function mapCustomerToDb(
-  customer: Partial<Customer>,
-): Partial<CustomerDbRow> {
-  return {
-    id: customer.id,
-    org_id: customer.orgId,
-    email: customer.email,
-    created_at: customer.createdAt,
-    updated_at: customer.updatedAt,
-    preferences: customer.preferences || null,
-  };
-}
-
-// Example: Mapping to GraphQL type (if different from domain)
-export function mapCustomerToGraphQL(customer: Customer): CustomerGraphQLType {
-  return {
-    id: customer.id,
-    organizationId: customer.orgId, // GraphQL might use different naming
-    emailAddress: customer.email,
-    createdAt: customer.createdAt.toISOString(),
-    updatedAt: customer.updatedAt?.toISOString() || null,
-    preferences: customer.preferences || defaultPreferences(),
-  };
-}
-```
-
-#### Type-safe Queries
-
-Always specify the type parameter for database queries and use named parameters:
-
-```typescript
-// ✅ Good - Type parameter specified with named parameters
-// Example: Finding a user by email
-const row = await db.one<UserDbRow>(
-  `SELECT * FROM "user" WHERE email = $(email)`,
-  { email: userEmail },
-);
-
-// ❌ Bad - Using positional parameters
-const row = await db.one<UserDbRow>(`SELECT * FROM "user" WHERE email = $1`, [
-  userEmail,
-]);
-
-// ❌ Bad - No type parameter
-const row = await db.one(`SELECT * FROM "user" WHERE email = $(email)`, {
-  email: userEmail,
-});
-```
-
-#### Named Parameters
-
-ALWAYS use named parameters for database queries. This improves readability, prevents SQL injection, and makes queries self-documenting:
-
-```typescript
-// ✅ Good - Named parameters
-// Example: Creating a product record
-const product = await db.one<ProductDbRow>(
-  `INSERT INTO product (id, name, price, category_id, description) 
-   VALUES ($(id), $(name), $(price), $(categoryId), $(description)) 
-   RETURNING *`,
-  {
-    id: input.id,
-    name: input.name,
-    price: input.price,
-    categoryId: input.categoryId,
-    description: input.description,
-  },
-);
-
-// ❌ Bad - Positional parameters
-const product = await db.one<ProductDbRow>(
-  `INSERT INTO product (id, name, price, category_id, description) 
-   VALUES ($1, $2, $3, $4, $5) 
-   RETURNING *`,
-  [input.id, input.name, input.price, input.categoryId, input.description],
-);
-```
-
-#### Domain Structure Organization
-
-All database-related functions are organized in domain directories. Example for a "user" domain:
-
-```typescript
-// Example structure: src/domain/user/
-// types.ts - Only type definitions
-export type UserDbRow = {
+// Database schema types (snake_case)
+type UserDbRow = {
   id: string;
   email: string;
-  role: string;
-  // ... other fields
+  name: string | null;
+  verified: boolean;
+  role: "user" | "mod" | "admin" | "root";
+  created_at: string;
+  updated_at: string;
 };
 
-// mappers/map-user-from-db.ts - Single mapper function
-export function mapUserFromDb(row: UserDbRow): User {
+type ItemDbRow = {
+  id: string;
+  seller_id: string;
+  category_id: string;
+  title: string;
+  description: string;
+  price: number;
+  currency: string;
+  condition: "new" | "like_new" | "good" | "fair" | "poor";
+  status: "draft" | "active" | "sold" | "cancelled";
+  created_at: string;
+  updated_at: string;
+};
+
+type AuctionDbRow = {
+  id: string;
+  item_id: string;
+  start_price: number;
+  current_price: number;
+  buy_now_price: number | null;
+  bid_increment: number;
+  starts_at: string;
+  ends_at: string;
+  created_at: string;
+};
+```
+
+#### Repository Pattern
+
+Implement repositories as functional interfaces:
+
+```typescript
+// Repository interface
+export type UserRepository = {
+  findById: (id: string) => Promise<Result<User>>;
+  findByEmail: (email: string) => Promise<Result<User>>;
+  create: (data: CreateUserData) => Promise<Result<User>>;
+  update: (id: string, data: UpdateUserData) => Promise<Result<User>>;
+  delete: (id: string) => Promise<Result<void>>;
+};
+
+// Repository implementation
+export function createUserRepository(db: Database): UserRepository {
+  const schema = createSchema<DatabaseSchema>();
+
   return {
-    id: row.id,
-    email: row.email,
-    role: row.role as UserRole,
-    // ... field conversions
+    findById: async (id) => {
+      const users = await executeSelect(
+        db,
+        schema,
+        (q, p) =>
+          q
+            .from("user")
+            .where((u) => u.id === p.id)
+            .select((u) => ({ ...u }))
+            .take(1),
+        { id }
+      );
+
+      return users.length > 0
+        ? { success: true, data: mapUserFromDb(users[0]) }
+        : { success: false, error: new Error("User not found") };
+    },
+    // ... other methods
   };
 }
-
-// create-user.ts - Single business function
-export async function createUser(
-  db: Database,
-  user: CreateUserInput,
-): Promise<User> {
-  // Implementation using mapUserToDb and mapUserFromDb
-}
-
-// index.ts - Clean exports
-export { createUser } from "./create-user.js";
-export { getUser } from "./get-user.js";
-export { mapUserFromDb } from "./mappers/map-user-from-db.js";
-export type { UserDbRow } from "./types.js";
 ```
 
 ### 4. Module Structure
@@ -256,683 +256,452 @@ All imports MUST include the `.js` extension:
 
 ```typescript
 // ✅ Good
-import { createOrder } from "./orders.js";
-import { validatePayment } from "./payments.js";
-import { Result } from "@company/core";
+import { createUserRepository } from "./repositories/user.js";
+import { authenticate } from "./middleware/auth.js";
+import type { Result } from "./types.js";
 
 // ❌ Bad
-import { createOrder } from "./orders";
-import { validatePayment } from "./payments";
+import { createUserRepository } from "./repositories/user";
+import { authenticate } from "./middleware/auth";
 ```
 
 #### Exports
 
-Use named exports, avoid default exports:
+Use named exports exclusively:
 
 ```typescript
 // ✅ Good
-export function createInvoice() { ... }
-export function updateInvoice() { ... }
-export type Invoice = { ... };
+export function createItem() { ... }
+export function updateItem() { ... }
+export type Item = { ... };
 
 // ❌ Bad
-export default class InvoiceService { ... }
+export default class ItemService { ... }
 ```
 
 ### 5. Naming Conventions
 
 #### General Rules
 
-- **Functions**: camelCase (`createOrder`, `findUserById`, `validatePayment`)
-- **Types/Interfaces**: PascalCase (`Customer`, `CreateOrderInput`, `PaymentStatus`)
-- **Constants**: UPPER_SNAKE_CASE (`MAX_RETRIES`, `DEFAULT_TIMEOUT`, `API_VERSION`)
-- **Files**: kebab-case (`order-service.ts`, `create-payment.ts`, `user-validator.ts`)
-
-#### Acronym Handling
-
-- **Two-letter acronyms**: Keep uppercase when not at the beginning (`delayMS`, `apiID`, `xmlIO`)
-- **Two-letter acronyms at beginning**: Lowercase (`dbConnection`, `ioStream`, `idGenerator`)
-- **Three or more letter acronyms**: Use PascalCase (`HttpClient`, `JsonParser`, `XmlSerializer`)
-
-Examples:
-
-```typescript
-// ✅ Good
-const delayMS = 1000; // MS = milliseconds (2 letters)
-const apiURL = "https://"; // URL = 3+ letters, so PascalCase
-const dbConn = connect(); // db at beginning, so lowercase
-const totalMS = 5000; // MS in middle, so uppercase
-const xmlData = parse(); // xml at beginning, so lowercase
-const getXMLData = () => {}; // XML in middle of function, 3 letters, so uppercase
-
-// ❌ Bad
-const delayMs = 1000; // Should be delayMS
-const apiUrl = "https://"; // Should be apiURL
-const DBConn = connect(); // Should be dbConn
-const totalms = 5000; // Should be totalMS
-```
+- **Functions**: camelCase (`createItem`, `checkPermission`, `sendMessage`)
+- **Types/Interfaces**: PascalCase (`User`, `Item`, `Auction`)
+- **Constants**: UPPER_SNAKE_CASE (`MAX_BIDS`, `DEFAULT_CURRENCY`)
+- **Files**: kebab-case (`create-item.ts`, `user-repository.ts`)
+- **Database**: snake_case tables and columns (`user`, `created_at`, `item_id`)
 
 #### Database Naming
 
-- **Tables**: singular, snake_case (`customer`, `product_category`, `order_item`)
-- **Columns**: snake_case (`customer_id`, `created_at`, `is_active`)
-- **Indexes**: `idx_table_column` (`idx_order_status`, `idx_customer_email`)
+- **Tables**: singular, lowercase (`user`, `item`, `auction`, `message`)
+- **Columns**: snake_case (`user_id`, `created_at`, `buy_now_price`)
+- **Foreign Keys**: `{table}_id` (`seller_id`, `item_id`, `bidder_id`)
 
 ### 6. TypeScript Guidelines
 
 #### Strict Mode
 
-Always use TypeScript strict mode. The following compiler options must be enabled:
+Always use TypeScript strict mode:
 
 ```json
 {
-  "strict": true,
-  "noUnusedLocals": true,
-  "noUnusedParameters": true,
-  "noImplicitReturns": true,
-  "noFallthroughCasesInSwitch": true,
-  "noUncheckedIndexedAccess": true
+  "compilerOptions": {
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true
+  }
 }
 ```
 
 #### Type vs Interface
 
-Prefer `type` over `interface` unless you need interface-specific features:
+Prefer `type` over `interface`:
 
 ```typescript
-// ✅ Good - Using type for data structures
-type Product = {
+// ✅ Good - Using type
+type User = {
   id: string;
-  name: string;
-  price: number;
+  email: string;
+  name: string | null;
+  verified: boolean;
+  role: UserRole;
 };
 
-type OrderStatus = "pending" | "processing" | "shipped" | "delivered";
+type UserRole = "user" | "mod" | "admin" | "root";
 
 // Use interface only for extensible contracts
-interface PaymentProcessor {
-  processPayment(amount: number, currency: string): Promise<PaymentResult>;
-  refundPayment(transactionId: string): Promise<RefundResult>;
+interface DataLoader<T> {
+  load(id: string): Promise<T>;
+  loadMany(ids: string[]): Promise<T[]>;
+}
+```
+
+#### Strict Equality Only
+
+**CRITICAL**: Always use strict equality operators (`===` and `!==`). Never use loose equality (`==` or `!=`).
+
+```typescript
+// ✅ Good - Strict equality
+if (value === null) { ... }
+if (value !== undefined) { ... }
+if (user !== null && user !== undefined) { ... }
+
+// ❌ Bad - Loose equality (BANNED)
+if (value == null) { ... }
+if (value != undefined) { ... }
+if (user != null) { ... }
+```
+
+When checking for both null and undefined, always use explicit checks:
+
+```typescript
+// ✅ Good - Explicit null and undefined checks
+if (data.email !== null && data.email !== undefined) {
+  // email is definitely defined
 }
 
-// For extensible systems like plugins or providers
-interface AuthProvider {
-  authenticate(credentials: Credentials): Promise<AuthResult>;
-  refresh(token: string): Promise<AuthResult>;
-  logout(token: string): Promise<void>;
+// For optional chaining fallbacks
+const name = user?.name !== undefined ? user.name : "Anonymous";
+
+// ❌ Bad - Using loose equality as shortcut
+if (data.email != null) {
+  // Avoid this pattern
 }
 ```
 
 #### Avoid `any`
 
-Never use `any`. Use `unknown` if the type is truly unknown:
+Never use `any`. Use `unknown` if type is truly unknown:
 
 ```typescript
-// ✅ Good - Handling webhook payloads
-function processWebhookPayload(payload: unknown): ProcessedData {
-  if (!isValidWebhookPayload(payload)) {
-    throw new Error("Invalid webhook payload");
+// ✅ Good
+function parseJSON(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return null;
   }
-  // Now payload is typed through the type guard
-  return transformPayload(payload);
 }
 
 // ❌ Bad
-function processWebhookPayload(payload: any): ProcessedData {
-  return payload.data; // No type safety
+function parseJSON(content: any): any {
+  return JSON.parse(content);
 }
-```
-
-#### Immutable Data Structures
-
-```typescript
-// ✅ Good - Readonly properties for cart state
-export type ShoppingCart = {
-  readonly id: string;
-  readonly userId: string;
-  readonly items: readonly CartItem[];
-  readonly totals: Readonly<CartTotals>;
-};
-
-// ✅ Good - Functional updates
-export function addItemToCart(
-  cart: ShoppingCart,
-  item: CartItem,
-): ShoppingCart {
-  return {
-    ...cart,
-    items: [...cart.items, item],
-    totals: recalculateTotals([...cart.items, item]),
-  };
-}
-```
-
-#### Discriminated Unions
-
-```typescript
-// ✅ Good - Payment method types
-export type PaymentMethod =
-  | {
-      readonly type: "credit_card";
-      readonly cardNumber: string;
-      readonly expiryDate: string;
-      readonly cvv: string;
-    }
-  | {
-      readonly type: "paypal";
-      readonly email: string;
-      readonly paypalId: string;
-    }
-  | {
-      readonly type: "bank_transfer";
-      readonly accountNumber: string;
-      readonly routingNumber: string;
-    };
-
-// Order processing states
-export type OrderState =
-  | { readonly status: "draft"; readonly createdAt: Date }
-  | {
-      readonly status: "submitted";
-      readonly createdAt: Date;
-      readonly submittedAt: Date;
-    }
-  | {
-      readonly status: "processing";
-      readonly createdAt: Date;
-      readonly submittedAt: Date;
-      readonly processingStartedAt: Date;
-    }
-  | {
-      readonly status: "completed";
-      readonly createdAt: Date;
-      readonly submittedAt: Date;
-      readonly processingStartedAt: Date;
-      readonly completedAt: Date;
-      readonly trackingNumber: string;
-    };
 ```
 
 ### 7. Async/Await Pattern
 
-Always use async/await instead of promises with `.then()`:
+Always use async/await instead of promises:
 
 ```typescript
-// ✅ Good - Example: Processing an order with inventory check
-export async function processOrderWithInventory(
-  db: Database,
-  orderInput: CreateOrderInput,
-  items: OrderItemInput[],
-): Promise<Result<Order>> {
-  const inventoryResult = await checkInventory(db, items);
-  if (!inventoryResult.success) {
-    return failure(new Error("Insufficient inventory"));
+// ✅ Good
+export async function createAuction(
+  repos: Repositories,
+  itemId: string,
+  data: CreateAuctionData
+): Promise<Result<Auction>> {
+  const itemResult = await repos.items.findById(itemId);
+  if (!itemResult.success) {
+    return itemResult;
   }
 
-  const orderResult = await createOrder(db, orderInput);
-  if (!orderResult.success) {
-    return orderResult;
-  }
+  const auctionResult = await repos.auctions.create({
+    itemId,
+    ...data,
+  });
 
-  for (const item of items) {
-    const itemResult = await addOrderItem(db, orderResult.data.id, item);
-    if (!itemResult.success) {
-      // Rollback logic here
-      return failure(itemResult.error);
-    }
-  }
-
-  return orderResult;
+  return auctionResult;
 }
 
 // ❌ Bad - Promise chains
-export function processOrderWithInventory(
-  db: Database,
-  orderInput: CreateOrderInput,
-  items: OrderItemInput[],
-): Promise<Result<Order>> {
-  return checkInventory(db, items).then((inventoryResult) => {
-    if (!inventoryResult.success) {
-      return failure(new Error("Insufficient inventory"));
+export function createAuction(
+  repos: Repositories,
+  itemId: string,
+  data: CreateAuctionData
+): Promise<Result<Auction>> {
+  return repos.items.findById(itemId).then((itemResult) => {
+    if (!itemResult.success) {
+      return itemResult;
     }
-    return createOrder(db, orderInput).then((orderResult) => {
-      // Nested promise chains...
-    });
+    return repos.auctions.create({ itemId, ...data });
   });
 }
 ```
 
-### 8. Documentation
+### 8. GraphQL Resolver Patterns
 
-#### JSDoc Comments
+```typescript
+// ✅ Good - Proper error handling with Result types
+export const itemResolver = {
+  Query: {
+    item: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      // Input validation
+      const validation = itemIdSchema.safeParse(args.id);
+      if (!validation.success) {
+        throw new GraphQLError("Invalid item ID", {
+          extensions: { code: "BAD_USER_INPUT" },
+        });
+      }
 
-Add JSDoc comments for all exported functions and types:
+      // Execute business logic
+      const result = await context.repos.items.findById(args.id);
+
+      // Handle result
+      if (!result.success) {
+        throw new GraphQLError(result.error.message, {
+          extensions: {
+            code: "ITEM_NOT_FOUND",
+            http: { status: 404 },
+          },
+        });
+      }
+
+      return result.data;
+    },
+  },
+
+  Item: {
+    seller: async (parent: Item, _: unknown, context: GraphQLContext) => {
+      // Use DataLoader for batch loading
+      return context.loaders.userById.load(parent.sellerId);
+    },
+
+    bids: async (parent: Item, _: unknown, context: GraphQLContext) => {
+      return context.loaders.bidsByItemId.load(parent.id);
+    },
+  },
+};
+```
+
+### 9. Documentation
+
+Add JSDoc comments for exported functions:
 
 ```typescript
 /**
- * Processes a payment for the given order.
+ * Creates a new item listing in the marketplace.
  *
- * @param paymentGateway - Payment gateway connection
- * @param order - Order to process payment for
- * @param paymentMethod - Customer's payment method
- * @returns Result containing the payment transaction or an error
- *
- * @example
- * const result = await processPayment(gateway, {
- *   orderId: 'ord-123',
- *   amount: 99.99,
- *   currency: 'USD'
- * }, {
- *   type: 'credit_card',
- *   cardNumber: '4111111111111111',
- *   expiryDate: '12/25',
- *   cvv: '123'
- * });
- *
- * if (result.success) {
- *   console.log('Payment processed:', result.data.transactionId);
- * }
+ * @param repos - Repository instances
+ * @param userId - ID of the user creating the item
+ * @param data - Item creation data
+ * @returns Result containing the created item or an error
  */
-export async function processPayment(
-  paymentGateway: PaymentGateway,
-  order: Order,
-  paymentMethod: PaymentMethod,
-): Promise<Result<PaymentTransaction, PaymentError>> {
+export async function createItem(
+  repos: Repositories,
+  userId: string,
+  data: CreateItemData
+): Promise<Result<Item>> {
   // Implementation
 }
 ```
 
-### 9. Testing
-
-#### Test Structure
-
-- Place tests in `__tests__` directories
-- Name test files with `.test.ts` suffix
-- Use descriptive test names
+### 10. Testing
 
 ```typescript
-// Example: Testing user registration
-describe("registerUser", () => {
-  it("should create a new user with valid email", async () => {
-    // Arrange
-    const input = {
+describe("Item Operations", () => {
+  let db: Database;
+  let repos: Repositories;
+  let userId: string;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    repos = createRepositories(db);
+    const userResult = await repos.users.create({
       email: "test@example.com",
-      password: "securePassword123",
       name: "Test User",
+    });
+    if (!userResult.success) throw userResult.error;
+    userId = userResult.data.id;
+  });
+
+  afterEach(async () => {
+    await cleanupTestDatabase(db);
+  });
+
+  it("should create an item with auction", async () => {
+    // Arrange
+    const itemData = {
+      title: "Test Item",
+      description: "A test item",
+      categoryId: "electronics",
+      price: 100,
     };
 
     // Act
-    const result = await registerUser(db, input);
+    const result = await createItem(repos, userId, itemData);
 
     // Assert
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.email).toBe(input.email);
-      expect(result.data.name).toBe(input.name);
-    }
-  });
-
-  it("should return error when email already exists", async () => {
-    // Arrange - create existing user
-    await createUser(db, { email: "existing@example.com" });
-
-    // Act
-    const result = await registerUser(db, {
-      email: "existing@example.com",
-      password: "password123",
-      name: "Another User",
-    });
-
-    // Assert
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.message).toContain("already exists");
+      expect(result.data.title).toBe("Test Item");
+      expect(result.data.sellerId).toBe(userId);
     }
   });
 });
 ```
 
-### 10. Error Handling Patterns
+### 11. Security Patterns
 
-#### Result Type Implementation
+#### Input Validation
+
+Always validate input with Zod:
 
 ```typescript
-export type Result<T, E = Error> =
-  | {
-      readonly success: true;
-      readonly data: T;
-    }
-  | {
-      readonly success: false;
-      readonly error: E;
+import { z } from "zod";
+
+export const createItemSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().min(1).max(5000),
+  categoryId: z.string().uuid(),
+  price: z.number().positive().max(1000000),
+  condition: z.enum(["new", "like_new", "good", "fair", "poor"]),
+  images: z.array(z.string().url()).min(1).max(10),
+});
+
+export const paginationSchema = z.object({
+  offset: z.number().min(0).default(0),
+  limit: z.number().min(1).max(100).default(20),
+});
+
+// Use in resolvers
+const validatedData = createItemSchema.parse(args.input);
+```
+
+#### Authentication & Authorization
+
+```typescript
+// ✅ Good - Check authentication and authorization
+export async function updateItem(
+  repos: Repositories,
+  userId: string,
+  itemId: string,
+  data: UpdateItemData
+): Promise<Result<Item>> {
+  // Check if item exists
+  const itemResult = await repos.items.findById(itemId);
+  if (!itemResult.success) {
+    return itemResult;
+  }
+
+  // Check ownership
+  if (itemResult.data.sellerId !== userId) {
+    return {
+      success: false,
+      error: new Error("Not authorized to update this item"),
     };
+  }
 
-export function success<T>(data: T): Result<T, never> {
-  return { success: true, data };
-}
-
-export function failure<E>(error: E): Result<never, E> {
-  return { success: false, error };
+  // Perform update
+  return repos.items.update(itemId, data);
 }
 ```
 
-#### Validation Functions
+### 12. Performance Patterns
+
+#### DataLoader for N+1 Prevention
 
 ```typescript
-// ✅ Good - Email validation with type guard
-export function isValidEmail(email: unknown): email is string {
-  return typeof email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+import DataLoader from "dataloader";
+
+export function createLoaders(repos: Repositories) {
+  return {
+    userById: new DataLoader(async (userIds: readonly string[]) => {
+      const result = await repos.users.findByIds([...userIds]);
+      if (!result.success) throw result.error;
+
+      const userMap = new Map(result.data.map((user) => [user.id, user]));
+
+      return userIds.map((id) => userMap.get(id) || new Error(`User ${id} not found`));
+    }),
+
+    itemsBySellerId: new DataLoader(async (sellerIds: readonly string[]) => {
+      const result = await repos.items.findBySellerIds([...sellerIds]);
+      if (!result.success) throw result.error;
+
+      const itemsBySeiller = new Map<string, Item[]>();
+      result.data.forEach((item) => {
+        const items = itemsBySeiller.get(item.sellerId) || [];
+        items.push(item);
+        itemsBySeiller.set(item.sellerId, items);
+      });
+
+      return sellerIds.map((id) => itemsBySeiller.get(id) || []);
+    }),
+  };
 }
+```
 
-// Example: Validating order input
-export function validateCreateOrderInput(
-  input: unknown,
-): Result<CreateOrderInput, ValidationError[]> {
-  const errors: ValidationError[] = [];
+#### Pagination with Cursor
 
-  if (!isObject(input)) {
-    return {
-      success: false,
-      error: [{ field: "root", message: "Input must be an object" }],
-    };
-  }
+```typescript
+// ✅ Good - Cursor-based pagination
+export async function listItems(
+  db: Database,
+  cursor?: string,
+  limit: number = 20
+): Promise<Result<{ items: Item[]; nextCursor?: string }>> {
+  const offset = cursor ? parseInt(Buffer.from(cursor, "base64").toString()) : 0;
 
-  if (!isValidCustomerId(input.customerId)) {
-    errors.push({ field: "customerId", message: "Invalid customer ID format" });
-  }
+  const items = await executeSelect(
+    db,
+    schema,
+    (q, p) =>
+      q
+        .from("item")
+        .where((i) => i.status === "active")
+        .select((i) => ({ ...i }))
+        .skip(p.offset)
+        .take(p.limit + 1),
+    { offset, limit: limit + 1 }
+  );
 
-  if (!Array.isArray(input.items) || input.items.length === 0) {
-    errors.push({
-      field: "items",
-      message: "Order must contain at least one item",
-    });
-  }
+  const hasMore = items.length > limit;
+  if (hasMore) items.pop();
 
-  if (typeof input.shippingAddress !== "object") {
-    errors.push({
-      field: "shippingAddress",
-      message: "Shipping address is required",
-    });
-  }
-
-  if (errors.length > 0) {
-    return { success: false, error: errors };
-  }
+  const nextCursor = hasMore ? Buffer.from(String(offset + limit)).toString("base64") : undefined;
 
   return {
     success: true,
-    data: input as CreateOrderInput,
+    data: {
+      items: items.map(mapItemFromDb),
+      nextCursor,
+    },
   };
 }
 ```
 
-### 11. Dependency Injection Patterns
+### 13. Logging & Audit Trail
 
 ```typescript
-// ✅ Good - Payment service configuration
-export type PaymentServiceConfig = {
-  readonly apiKey: string;
-  readonly webhookSecret: string;
-  readonly environment: "sandbox" | "production";
-  readonly timeout: number;
-};
-
-export async function initializePaymentService(
-  config: PaymentServiceConfig,
-): Promise<PaymentService> {
-  // Implementation
-}
-
-// ✅ Good - Order processing with injected dependencies
-export async function processCustomerOrder(
-  order: Order,
-  dependencies: {
-    inventoryService: (sku: string) => Promise<InventoryStatus>;
-    paymentGateway: (payment: PaymentRequest) => Promise<PaymentResult>;
-    shippingProvider: (shipment: ShipmentRequest) => Promise<ShipmentResult>;
-    notificationService: (message: NotificationMessage) => Promise<void>;
-  },
-): Promise<OrderProcessingResult> {
-  // Check inventory
-  for (const item of order.items) {
-    const inventory = await dependencies.inventoryService(item.sku);
-    if (inventory.available < item.quantity) {
-      return { success: false, error: "Insufficient inventory" };
-    }
+// ✅ Good - Comprehensive audit logging
+export async function deleteItem(
+  repos: Repositories,
+  userId: string,
+  itemId: string
+): Promise<Result<void>> {
+  // Get item for audit log
+  const itemResult = await repos.items.findById(itemId);
+  if (!itemResult.success) {
+    return itemResult;
   }
 
-  // Process payment
-  const paymentResult = await dependencies.paymentGateway({
-    amount: order.total,
-    currency: order.currency,
-    orderId: order.id,
+  // Log the deletion with full record
+  await repos.auditLog.create({
+    action: "DELETE_ITEM",
+    userId,
+    resourceType: "item",
+    resourceId: itemId,
+    oldValue: itemResult.data,
+    metadata: {
+      reason: "User requested deletion",
+      timestamp: new Date().toISOString(),
+    },
   });
 
-  // Continue with other steps...
+  // Perform hard delete
+  return repos.items.delete(itemId);
 }
-```
-
-### 12. Stream Processing
-
-```typescript
-// ✅ Good - Streaming large datasets
-export async function* streamOrderHistory(
-  customerId: string,
-  dateRange: DateRange,
-  db: Database,
-): AsyncIterable<Order> {
-  const query = db.stream<OrderDbRow>(
-    `SELECT * FROM "order" 
-     WHERE customer_id = $(customerId) 
-     AND created_at BETWEEN $(startDate) AND $(endDate)
-     ORDER BY created_at DESC`,
-    {
-      customerId,
-      startDate: dateRange.start,
-      endDate: dateRange.end,
-    },
-  );
-
-  for await (const row of query) {
-    yield mapOrderFromDb(row);
-  }
-}
-
-// Usage example
-import { createLogger } from "@company/logger";
-const logger = createLogger("OrderExport");
-
-for await (const order of streamOrderHistory(customerId, dateRange, db)) {
-  logger.debug("Processing order:", { orderId: order.id });
-  await exportOrder(order);
-}
-```
-
-### 13. Platform-Specific Patterns
-
-#### Type-safe Tool Implementation
-
-```typescript
-// Example: E-commerce platform tools
-export type ToolHandler<TInput, TOutput> = (
-  input: TInput,
-  context: ToolContext,
-) => Promise<Result<TOutput, ToolError>>;
-
-export type EcommercePlatformTools = {
-  inventory_check: ToolHandler<InventoryCheckInput, InventoryStatus>;
-  price_calculate: ToolHandler<PriceCalculationInput, PriceBreakdown>;
-  shipping_estimate: ToolHandler<ShippingEstimateInput, ShippingOptions>;
-};
-
-// Type-safe handler implementation
-export function createPlatformToolHandlers(
-  dependencies: PlatformDependencies,
-): EcommercePlatformTools {
-  return {
-    inventory_check: async (input, context) => {
-      const status = await dependencies.inventory.checkAvailability({
-        sku: input.sku,
-        warehouse: input.warehouse,
-        quantity: input.requestedQuantity,
-      });
-      return { success: true, data: status };
-    },
-
-    price_calculate: async (input, context) => {
-      const breakdown = await dependencies.pricing.calculate({
-        items: input.items,
-        discountCodes: input.discountCodes,
-        taxRegion: input.taxRegion,
-      });
-      return { success: true, data: breakdown };
-    },
-
-    shipping_estimate: async (input, context) => {
-      const options = await dependencies.shipping.getOptions({
-        origin: input.origin,
-        destination: input.destination,
-        weight: input.weight,
-        dimensions: input.dimensions,
-      });
-      return { success: true, data: options };
-    },
-  };
-}
-```
-
-### 14. Performance Considerations
-
-#### Database Queries
-
-- ALWAYS use named parameters (e.g., `$(paramName)`) instead of positional parameters (e.g., `$1`)
-- Use parameterized queries to prevent SQL injection
-- Add appropriate indexes for frequently queried columns
-- Use transactions for operations that modify multiple tables
-- Avoid N+1 queries by using joins or batch operations
-
-Example of batch operation:
-
-```typescript
-// ✅ Good - Batch fetch product details
-export async function getProductsWithCategories(
-  productIds: string[],
-  db: Database,
-): Promise<ProductWithCategory[]> {
-  const products = await db.manyOrNone<ProductWithCategoryDbRow>(
-    `SELECT p.*, c.name as category_name, c.slug as category_slug
-     FROM product p
-     JOIN category c ON p.category_id = c.id
-     WHERE p.id = ANY($(productIds))`,
-    { productIds },
-  );
-
-  return products.map(mapProductWithCategoryFromDb);
-}
-
-// ❌ Bad - N+1 query pattern
-export async function getProductsWithCategories(
-  productIds: string[],
-  db: Database,
-): Promise<ProductWithCategory[]> {
-  const products = [];
-  for (const id of productIds) {
-    const product = await getProduct(db, id);
-    const category = await getCategory(db, product.categoryId);
-    products.push({ ...product, category });
-  }
-  return products;
-}
-```
-
-#### Memory Management
-
-- Stream large result sets instead of loading all data into memory
-- Use pagination for list operations
-- Clean up resources (close database connections, etc.)
-
-### 15. Module Organization
-
-#### Clear Module Exports
-
-```typescript
-// src/services/inventory-manager.ts
-
-// Types first
-export type InventoryCheck = {
-  readonly sku: string;
-  readonly available: number;
-  readonly reserved: number;
-  readonly incoming: number;
-};
-
-export type ReservationOptions = {
-  readonly duration: number;
-  readonly allowBackorder: boolean;
-};
-
-// Main functions
-export async function checkInventory(
-  sku: string,
-  warehouse: string,
-  options: ReservationOptions = { duration: 3600, allowBackorder: false },
-): Promise<Result<InventoryCheck, InventoryError>> {
-  // Implementation
-}
-
-export async function reserveInventory(
-  items: ReservationItem[],
-  orderId: string,
-): Promise<Result<ReservationConfirmation, ReservationError>> {
-  // Implementation
-}
-
-// Helper functions (can be internal)
-function calculateAvailableQuantity(
-  physical: number,
-  reserved: number,
-): number {
-  // Implementation
-}
-```
-
-#### Direct Imports vs Index Files
-
-**Direct imports are perfectly fine and often preferred:**
-
-```typescript
-// ✅ Good - Direct import
-import { checkInventory } from "@/services/inventory-manager.js";
-import { processPayment } from "@/services/payment-processor.js";
-import { validateAddress } from "@/utils/address-validator.js";
-```
-
-**Use index files only when they add value:**
-
-```typescript
-// ✅ Good - Index file for public API of a complex module
-// src/auth/index.ts - Exposing only the public interface
-export { authenticate, logout } from "./authentication.js";
-export { authorize } from "./authorization.js";
-export type { AuthToken, Permission } from "./types.js";
-// Not exporting internal utilities and helpers
-
-// ✅ Good - Index file for grouping related constants
-// src/constants/index.ts
-export * from "./error-codes.js";
-export * from "./api-endpoints.js";
-export * from "./validation-rules.js";
-```
-
-**Avoid index files that just re-export everything:**
-
-```typescript
-// ❌ Bad - Unnecessary index file that just re-exports
-// src/services/index.ts
-export * from "./inventory-manager.js";
-export * from "./payment-processor.js";
-export * from "./shipping-calculator.js";
-// This adds no value and creates maintenance overhead
 ```
 
 ## Code Review Checklist
@@ -940,16 +709,15 @@ export * from "./shipping-calculator.js";
 Before submitting a PR, ensure:
 
 - [ ] All functions use Result types for error handling
-- [ ] Classes are only used when they provide clear benefits
+- [ ] No classes used (except Web Components)
 - [ ] All imports include `.js` extension
-- [ ] Database queries use typed parameters with named parameters
-- [ ] JSDoc comments are present for public APIs
-- [ ] Tests are included for new functionality
-- [ ] No `any` types are used
-- [ ] Code follows the naming conventions including acronym rules
-- [ ] No console.log statements (use logger instead)
-- [ ] All database code uses the DbRow pattern
-- [ ] Mappers are used for all database-domain conversions
-- [ ] Functions have explicit return types
-- [ ] Dependencies are injected explicitly
-- [ ] Immutable data structures are used where appropriate
+- [ ] All database queries use Tinqer (no raw SQL)
+- [ ] Repository pattern implemented for data access
+- [ ] JSDoc comments for public functions
+- [ ] Input validation with Zod
+- [ ] No `any` types used
+- [ ] Strict equality only (`===`/`!==`, never `==`/`!=`)
+- [ ] DataLoaders used for nested GraphQL queries
+- [ ] Tests included for new functionality
+- [ ] Audit logging for data modifications
+- [ ] No console.log statements (use logger)
